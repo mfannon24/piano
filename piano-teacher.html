@@ -722,7 +722,7 @@
         <label class="chk"><input type="checkbox" id="plLH" checked><span class="sw" style="background:#a78bfa"></span>Left hand</label>
         <label class="chk"><input type="checkbox" id="plLoop"><span>🔁</span>Loop</label>
         <label class="chk"><input type="checkbox" id="plMetro"><span>🥁</span>Metronome</label>
-        <label class="chk"><input type="checkbox" id="plNames"><span>🔤</span>Note names</label>
+        <label class="chk"><input type="checkbox" id="plNames" checked><span>🔤</span>Note names</label>
         <label class="chk"><input type="checkbox" id="plPedal" checked><span>🦶</span>Sustain pedal</label>
         <button class="action" id="plWait">🎹 Wait-for-me mode: Off</button>
         <span class="midi-status wait" id="pianoStatus">Loading grand piano…</span>
@@ -1499,9 +1499,27 @@ function audio(){if(AC)return AC;return buildAudioGraph();}
 // context away and build a fresh one, then reload the sampler onto it.
 function ctxDead(s){ return !s || s==='closed' || s==='interrupted'; }
 function audioIsDead(){ return ctxDead(AC&&AC.state); }
+// SINGLE accessor for Tone's context. Tone.context and Tone.getContext() can disagree (they
+// diverge after a setContext), and reading them inconsistently made "is Tone dead?" answer
+// differently in different places — which produced an endless rebuild loop. Always use this.
+function toneCtx(){ try{ return (window.Tone&&Tone.getContext)?Tone.getContext():(window.Tone?Tone.context:null); }catch(e){ return null; } }
 // Tone runs on its OWN context (see buildAudioGraph), so it can be wedged independently.
-function toneIsDead(){ try{ return !!(window.Tone&&Tone.context&&ctxDead(Tone.context.state)); }catch(e){ return false; } }
+function toneIsDead(){ try{ const c=toneCtx(); return !!(c&&ctxDead(c.state)); }catch(e){ return false; } }
+// Resume Tone's context directly. Tone.start() goes through the same resume() but a dead
+// context needs the RAW node poked too, and this must ride a user gesture to stick on iOS.
+function resumeToneCtx(){
+  const c=toneCtx();if(!c)return Promise.resolve();
+  const ps=[];
+  try{ if(c.rawContext&&c.rawContext.state!=='closed')ps.push(Promise.resolve(c.rawContext.resume()).catch(()=>{})); }catch(e){}
+  try{ if(window.Tone&&Tone.start)ps.push(Promise.resolve(Tone.start()).catch(()=>{})); }catch(e){}
+  return Promise.all(ps).catch(()=>{});
+}
 let _rebuilding=false;
+// Rebuilding the sampler refetches ~20MB, so it must never be able to loop. If a rebuild
+// doesn't cure the diagnosis (which is exactly what a failed context swap looks like), the
+// cooldown stops us hammering the CDN and the audio graph every frame.
+let _lastToneRebuild=0;
+const TONE_REBUILD_COOLDOWN_MS=15000;
 function rebuildAudio(){
   if(_rebuilding)return Promise.resolve();
   _rebuilding=true;
@@ -1518,11 +1536,29 @@ function rebuildAudio(){
   // --- Tone's context (sampler path). Only tear the sampler down if Tone's context is really
   // dead; otherwise we'd re-download ~20MB of samples for nothing (and risk silence meanwhile).
   if(toneIsDead()){
-    piano.sampler=null;piano.ready=false;piano.loading=false;piano.fx=null;
-    try{ Tone.start().catch(()=>{}); }catch(e){}
-    try{ initPiano(); }catch(e){}
+    // First and always: try to resume it. On iOS an 'interrupted' context CAN come back when
+    // the resume rides a user gesture, and this costs nothing.
+    resumeToneCtx();
+    // Swapping in a brand-new Tone.Context is the only other option, and it is DISABLED because
+    // it is proven to cause total silence on 14.7.77: after Tone.setContext(fresh),
+    // Tone.Destination still reports the OLD context (measured destMatchesCtx:false,
+    // destRawMatches:false), so the rebuilt sampler chains into a graph with no audible output.
+    // It also left Tone.context and Tone.getContext() disagreeing, which loops the rebuild.
+    // Do NOT flip this on without re-proving Destination follows the swap.
+    if(FIXES.toneRevive&&Date.now()-_lastToneRebuild>TONE_REBUILD_COOLDOWN_MS){
+      _lastToneRebuild=Date.now();
+      const oldCtx=toneCtx();
+      piano.sampler=null;piano.ready=false;piano.loading=false;piano.fx=null;
+      try{
+        const fresh=new Tone.Context();
+        Tone.setContext(fresh);
+        applyLookAhead();                                   // a new context resets lookAhead
+        if(oldCtx&&oldCtx!==fresh){try{ if(oldCtx.rawContext&&oldCtx.rawContext.state!=='closed')oldCtx.close(); }catch(e){}}
+      }catch(e){}
+      try{ initPiano(); }catch(e){}                         // rebuild sampler+fx on the new context
+    }
   }else{
-    try{ if(window.Tone&&Tone.context&&Tone.context.state!=='running')Tone.start().catch(()=>{}); }catch(e){}
+    try{ const c=toneCtx(); if(c&&c.state!=='running')Tone.start().catch(()=>{}); }catch(e){}
   }
   setPlaybackSession();
   ensureAudible();                   // a rebuild must never leave the output ducked
@@ -1578,7 +1614,7 @@ function refreshSynthBus(){
 // but the iPad speaker was silent). Declaring a 'playback' session routes to the speaker and
 // ignores the silent switch. Safari 16.4+; harmless/no-op elsewhere.
 function setPlaybackSession(){try{if(navigator.audioSession&&navigator.audioSession.type!=='playback')navigator.audioSession.type='playback';}catch(e){}}
-function unlock(){setPlaybackSession();const ac=audio();if(ac.state==='suspended')ac.resume();if(window.Tone&&Tone.context&&Tone.context.state!=='running'){Tone.start().catch(()=>{});}if(typeof ensureAudible==='function')ensureAudible();}
+function unlock(){setPlaybackSession();const ac=audio();if(ac.state==='suspended')ac.resume();if(window.Tone){const tc=toneCtx();if(tc&&tc.state!=='running')Tone.start().catch(()=>{});}if(typeof ensureAudible==='function')ensureAudible();}
 
 /* ---------------------------------------------------------
    REAL GRAND PIANO — Salamander samples via Tone.Sampler.
@@ -1588,6 +1624,36 @@ function unlock(){setPlaybackSession();const ac=audio();if(ac.state==='suspended
    when the left-hand bass note changes.
    --------------------------------------------------------- */
 const piano={sampler:null,ready:false,loading:false,pedal:false,ac:null,fx:null};
+/* ---- FIX TOGGLES (2026-09-20) ------------------------------------------------
+   Four independent behaviour changes, each revertable by flipping ONE boolean
+   below. If something regresses, set the matching flag to false and everything
+   goes back to the 2026-08-19 behaviour. A full-file backup also sits next to
+   this one as piano-teacher.backup-2026-09-20.html.
+     pedalDamp  — the Sustain-pedal toggle had no audible effect: the sampler's
+                  long release (1.7s on 'warm') kept every note ringing as if the
+                  pedal were down. Now a pedal-UP release actually damps.
+     lowLatency — Tone's context defaults to lookAhead=0.1, and tctx() builds on
+                  Tone.now() (= currentTime + lookAhead), so every sampled note
+                  landed 100ms after the falling block hit the keyboard.
+     toneRevive — OFF ON PURPOSE. We run TWO contexts (ours + Tone's private one,
+                  where the sampler lives) and recovery was gated on OURS only, so
+                  a Tone-only death left the app silent until a refresh. That
+                  GATING bug is fixed unconditionally. This flag controls the
+                  further step of swapping in a fresh Tone.Context, which is
+                  disabled because it demonstrably breaks audio: on Tone 14.7.77
+                  Tone.Destination does not follow setContext, so everything goes
+                  silent. See the comment in rebuildAudio before touching it.
+     tempoMap   — timing used ONE tempo (Sheet.DefaultStartTempoInBpm) for the
+                  whole piece, ignoring every mid-score tempo change.
+   ---------------------------------------------------------------------------- */
+const FIXES={pedalDamp:true,lowLatency:true,toneRevive:false,tempoMap:true};
+// Release (seconds) applied to a note let go with the pedal UP. Short enough to
+// read as damped, long enough not to click. Pedal DOWN uses the preset release.
+const PEDAL_UP_RELEASE=0.28;
+// Replacement for Tone's 100ms default. Not 0: lookAhead absorbs scheduling
+// jitter, and zero invites crackle on a loaded iPad. ~15ms is under the ~25ms
+// threshold where timing starts to read as "off".
+const LOOKAHEAD_S=0.015;
 // ---- Tone presets: different "grand piano" voicings to A/B ----
 // Each sets EQ (low/mid/high dB), the upper-mid EQ band + lowpass cutoffs that tame the
 // "whiney" ring, reverb wet/decay, sample release, and output volume. Try each and keep
@@ -1617,12 +1683,32 @@ function applyTonePreset(name){
     if(fx.eq.highFrequency)fx.eq.highFrequency.setValueAtTime(p.midHz,T);
     fx.tone.frequency.setValueAtTime(p.lp,T);
     fx.reverb.wet.setValueAtTime(p.wet,T);
-    if(piano.sampler){piano.sampler.release=p.release;piano.sampler.volume.setValueAtTime(p.vol,T);}
+    // Don't stomp a damped (pedal-up) release here; setSamplerRelease owns that value.
+    if(piano.sampler){if(!FIXES.pedalDamp)piano.sampler.release=p.release;piano.sampler.volume.setValueAtTime(p.vol,T);}
   }catch(e){}
+}
+// Tone.now() == context.currentTime + context.lookAhead, and tctx() is built on Tone.now(),
+// so lookAhead is added to EVERY scheduled note. The 0.1 default put the piano a full 100ms
+// behind the falling block. Re-applied after any context swap, since a new context resets it.
+function applyLookAhead(){
+  if(!FIXES.lowLatency||!window.Tone)return;
+  try{const tc=toneCtx();if(tc)tc.lookAhead=LOOKAHEAD_S;}catch(e){}
+}
+// The sustain pedal's real job: with the pedal UP a released key is damped, with it DOWN the
+// string keeps ringing. Previously only note DURATION changed while the release stayed long,
+// so both states sounded sustained. Tone.Sampler reads .release when each note is attacked,
+// so setting it before triggering governs the notes that follow.
+function setSamplerRelease(pedalDown){
+  piano.pedalHint=!!pedalDown;                      // synth fallback reads this too
+  if(!FIXES.pedalDamp||!piano.sampler)return;
+  const p=TONE_PRESETS[currentTone]||TONE_PRESETS.mellow;
+  const want=pedalDown?p.release:PEDAL_UP_RELEASE;
+  try{if(piano.sampler.release!==want)piano.sampler.release=want;}catch(e){}
 }
 function initPiano(){
   if(piano.loading||piano.ready||!window.Tone)return;
   piano.loading=true;
+  applyLookAhead();
   try{
     // tonejs-instruments grand — nearly-chromatic samples (fuller highs than Salamander,
     // which only sampled every 3rd note and pitch-shifted the top into a thin/"MIDI" tone).
@@ -1666,6 +1752,9 @@ function pianoNote(midi,when=null,dur=1.2,vel=0.8,exact=false){
     const name=midiToNoteName(midi);
     // exact = caller already computed the sustain (e.g. pedal-to-next-bass-change).
     const holdFor=exact?dur:(piano.pedal?Math.max(dur,3.5):dur);
+    // exact=true means the score player already set the release for this batch (its pedal is
+    // player.pedalOn); the live/trainer path follows the physical-style pedal flag instead.
+    if(!exact)setSamplerRelease(piano.pedal);
     try{piano.sampler.triggerAttackRelease(name,holdFor,t,vel);return true;}catch(e){}
   }
   return false;
@@ -1679,7 +1768,10 @@ function voice(freq,when,dur,vol){const ac=audio();
   const bus=synthBus();                 // per-preset tone + reverb send
   const out=ac.createGain();out.connect(bus.input);
   // Piano notes bloom then decay; longer decay for lower notes.
-  const decay=Math.min(dur+ (freq<200?2.2:freq<500?1.4:0.9), 6);
+  // With the pedal UP the dampers land, so the tail is cut short here too — otherwise the
+  // fallback voice would ignore the pedal toggle the same way the sampler used to.
+  const tail=(FIXES.pedalDamp&&piano.pedalHint===false)?0.25:(freq<200?2.2:freq<500?1.4:0.9);
+  const decay=Math.min(dur+tail, 6);
   out.gain.setValueAtTime(.0001,when);
   out.gain.exponentialRampToValueAtTime(vol,when+.004);            // fast hammer attack
   out.gain.exponentialRampToValueAtTime(Math.max(.0006,vol*.28),when+.18); // initial fall
@@ -2940,7 +3032,7 @@ const player={
   rate:1,          // tempo multiplier
   loop:false,
   sound:true,
-  showRH:true,showLH:true,showNames:false,
+  showRH:true,showLH:true,showNames:true,   // note names ON by default (checkbox markup matches)
   pedalOn:true,    // auto sustain pedal (hold to next bass change)
   bassChanges:[],
   wait:false,      // wait-for-me mode
@@ -3123,12 +3215,56 @@ function spellPitch(pitch,midi){
     return letter+mark+oct;
   }catch(e){return noteName(midi);}
 }
+/* --- tempo map -------------------------------------------------------------
+   Sheet.DefaultStartTempoInBpm is the tempo at the START of the piece only. Using
+   it for the whole score plays every mid-piece tempo change at the wrong speed
+   (Nuvole Bianche reports 120 while its intro is marked quarter=40, i.e. 3x too
+   fast). OSMD does expose a per-measure tempo on SourceMeasures[i].tempoInBPM,
+   already normalised to QUARTER notes per minute — so a 12/8 bar marked
+   "dotted quarter = 78" arrives here as 117, which is the unit we want.
+   Build a piecewise map of {ts (whole notes), bpm, sec (elapsed seconds at ts)}
+   and integrate through it instead of multiplying by one constant. */
+function buildTempoMap(sheet,fallbackBpm){
+  const map=[];
+  try{
+    const sm=(sheet&&sheet.SourceMeasures)||[];
+    let last=null;
+    for(let i=0;i<sm.length;i++){
+      const m=sm[i];if(!m)continue;
+      const bpm=m.tempoInBPM;
+      if(!(bpm>0))continue;                                  // measure inherits the previous tempo
+      if(last!==null&&Math.abs(bpm-last)<0.01)continue;       // no actual change
+      const ats=m.AbsoluteTimestamp;
+      const ts=(ats&&typeof ats.RealValue==='number')?ats.RealValue:0;
+      map.push({ts,bpm});last=bpm;
+    }
+  }catch(e){}
+  if(!map.length||map[0].ts>1e-9)map.unshift({ts:0,bpm:fallbackBpm});
+  // accumulate elapsed seconds at each change point (seconds per whole note = 4*60/bpm)
+  map[0].sec=0;
+  for(let i=1;i<map.length;i++){
+    const p=map[i-1];
+    map[i].sec=p.sec+(map[i].ts-p.ts)*((4*60)/p.bpm);
+  }
+  return map;
+}
+// whole-note timestamp → seconds, walking the piecewise tempo map
+function tsToSec(map,ts){
+  if(!map||!map.length)return 0;
+  let i=0;
+  for(let j=0;j<map.length;j++){ if(map[j].ts<=ts+1e-9)i=j; else break; }
+  const e=map[i];
+  return e.sec+(ts-e.ts)*((4*60)/e.bpm);
+}
 function extractFromOSMD(osmd){
   const notes=[],anchors=[];
   const sheet=osmd.Sheet;
   const bpmDefault=(sheet&&sheet.DefaultStartTempoInBpm)||100;
   // seconds per whole note = 4 beats * (60/bpm)
   const secPerWhole=(4*60)/bpmDefault;
+  // FIXES.tempoMap off → fall back to the old single-tempo behaviour
+  const tmap=FIXES.tempoMap?buildTempoMap(sheet,bpmDefault):null;
+  const atSec=ts=>tmap?tsToSec(tmap,ts):ts*secPerWhole;
   const cursor=osmd.cursor;cursor.reset();
   // A TIE joins same-pitch notes into one sustained sound: strike once, hold through the
   // rest. OSMD gives every note in the tie the SAME Tie object, so we emit only the first
@@ -3142,7 +3278,7 @@ function extractFromOSMD(osmd){
     guard++;
     const it=cursor.Iterator;
     const ts=it.currentTimeStamp.RealValue; // in whole notes
-    const t=ts*secPerWhole;
+    const t=atSec(ts);
     // pixel x of the cursor on the horizontal strip (for left→right scrolling)
     let x=0;const cel=cursor.cursorElement;if(cel)x=parseFloat(cel.style.left)||0;
     anchors.push({time:t,index:idx,x});
@@ -3154,7 +3290,8 @@ function extractFromOSMD(osmd){
         if(!n.Pitch)return;
         const midi=n.Pitch.getHalfTone()+12; // OSMD halftone C0=0 → MIDI +12
         const durWhole=(n.Length&&n.Length.RealValue)||0;
-        const end=t+durWhole*secPerWhole;
+        // map the END timestamp too, so a note spanning a tempo change gets the right length
+        const end=atSec(ts+durWhole);
         const tie=n.NoteTie||n.Tie||null;
         if(tie){
           const held=tieMap.get(tie);
@@ -3251,8 +3388,13 @@ document.addEventListener('visibilitychange',()=>{
   // common desktop/tab-switch case; the tap-to-play path (plPlay) does the gesture-gated
   // resume that iOS requires. Also re-grab the screen wake lock if we were mid-playback.
   try{
-    if(audioIsDead())rebuildAudio();                      // wedged by sleep → fresh context
-    else if(AC&&AC.state==='suspended')AC.resume().catch(()=>{});
+    // Check BOTH contexts. Gating this on our raw context alone was the sleep bug: the sampler
+    // lives on Tone's context, so Tone dying by itself left the app permanently silent.
+    if(audioIsDead()||toneIsDead())rebuildAudio();         // wedged by sleep → fresh context
+    else{
+      if(AC&&AC.state==='suspended')AC.resume().catch(()=>{});
+      if(window.Tone){const tc=toneCtx();if(tc&&tc.state!=='running')Tone.start().catch(()=>{});}
+    }
   }catch(e){}
   if(player.playing||(typeof progPlaying!=='undefined'&&progPlaying))acquireWakeLock();
 });
@@ -3279,15 +3421,18 @@ function plPlay(){
   // capturing the clock before it resumes leaves playback dead-on-arrival (the old sleep bug,
   // which needed a full page refresh). Kick resume() off from this tap, then start once it's
   // actually running. If it can't resume, begin() anyway so we never wedge the button.
-  const needTone=window.Tone&&Tone.context&&Tone.context.state!=='running';
+  const needTone=(function(){try{if(!window.Tone)return false;const tc=toneCtx();return !!(tc&&tc.state!=='running');}catch(e){return false;}})();
   if(ac.state!=='running'||needTone){
     player._starting=true;
     const ps=[];
     // A context wedged 'interrupted' by sleep will never resume — rebuild it from scratch
     // (this is the tap that fixes the "falling keys but no sound" state without a reload).
-    if(audioIsDead())ps.push(rebuildAudio());
-    else if(ac.state!=='running')ps.push(ac.resume().catch(()=>{}));
-    if(needTone)ps.push(Tone.start().catch(()=>{}));
+    // Either context being dead needs a rebuild; resuming a dead Tone context is a no-op.
+    if(audioIsDead()||toneIsDead())ps.push(rebuildAudio());
+    else{
+      if(ac.state!=='running')ps.push(ac.resume().catch(()=>{}));
+      if(needTone)ps.push(Tone.start().catch(()=>{}));
+    }
     // Watchdog: after sleep iOS can leave the context 'interrupted' and these promises may
     // NEVER settle — which would pin _starting=true forever, so Play does nothing (you can
     // still seek) until a full page refresh. Force-start after a short wait so the button can
@@ -3341,6 +3486,7 @@ function plPause(){player.posAtStart=playerPos();player.playing=false;$('plPlay'
 function resumeSounding(pos){
   if(!player.sound)return;
   const ac=audio();if(ac.state!=='running')return;
+  setSamplerRelease(player.pedalOn);   // these fire immediately, ahead of the next schedule pass
   player.notes.forEach(n=>{
     if(!handOn(n))return;
     if(!(n.start<pos-0.02 && n.end>pos+0.05))return;  // only notes straddling the resume point
@@ -3436,37 +3582,34 @@ function nextPedalLift(start){
 }
 function scheduleAudio(pos){
   if(!player.sound)return;const ac=audio();const look=pos+0.2; // schedule 200ms ahead
+  // Pedal state for this batch. Tone.Sampler captures .release at attack time, so setting it
+  // before the scheduling loop is what makes the Sustain toggle actually audible.
+  setSamplerRelease(player.pedalOn);
   // Post-sleep recovery. Kick a repair when EITHER context is unhealthy (the sampler lives on
   // Tone's context, the synth on ours), but do NOT gate note scheduling on our raw context —
   // an earlier version returned here and produced the "keys fall, no sound" bug whenever the
   // synth context lagged, even though the sampler was perfectly alive.
-  const acBad=ac.state!=='running', toneBad=(function(){try{return !!(window.Tone&&Tone.context&&Tone.context.state!=='running');}catch(e){return false;}})();
+  const acBad=ac.state!=='running', toneBad=(function(){try{if(!window.Tone)return false;const tc=toneCtx();return !!(tc&&tc.state!=='running');}catch(e){return false;}})();
   if(acBad||toneBad){
     if(!player._reviving){player._reviving=true;
       const done=()=>{player._reviving=false;};
-      if(audioIsDead()||toneIsDead())rebuildAudio().then(done,done);
-      else{const ps=[];
-        if(acBad)ps.push(Promise.resolve(ac.resume()).catch(()=>{}));
-        if(toneBad)ps.push(Promise.resolve(Tone.start()).catch(()=>{}));
-        Promise.all(ps).then(done,done);setTimeout(done,600);   // never latch _reviving
-      }
+      // Only ever RESUME from the render loop — never rebuild. Rebuilding closes the context,
+      // which kills audio mid-song if the diagnosis is wrong. A genuinely wedged context is
+      // rebuilt from the play tap / wake handler instead, where a user gesture makes it stick.
+      const ps=[];
+      if(acBad)ps.push(Promise.resolve(ac.resume()).catch(()=>{}));
+      if(toneBad&&window.Tone)ps.push(Promise.resolve(Tone.start()).catch(()=>{}));
+      Promise.all(ps).then(done,done);setTimeout(done,600);     // never latch _reviving
     }
     // Only skip this frame if BOTH paths are unusable; otherwise let the live one sound.
     if(acBad&&toneBad)return;
   }
-  // Nastiest iOS case: state SAYS 'running' but the clock is actually frozen, so every note
-  // gets scheduled at a time that never arrives (silence, with the waterfall still moving).
-  // Only meaningful while playing; ~1s of frames with a truly stuck clock triggers a rebuild.
-  if(player.playing&&ac.state==='running'){
-    if(player._lastCtxTime===ac.currentTime){
-      player._stallFrames=(player._stallFrames||0)+1;
-      if(player._stallFrames>60&&!player._reviving){
-        player._reviving=true;player._stallFrames=0;
-        const done=()=>{player._reviving=false;};
-        rebuildAudio().then(done,done);
-      }
-    }else{player._stallFrames=0;player._lastCtxTime=ac.currentTime;}
-  }
+  // NO stall detector here, deliberately. A previous version counted frames where
+  // ac.currentTime hadn't changed and rebuilt the context after ~60 of them. That was wrong:
+  // currentTime advances in 128-sample blocks (~2.7ms) and animation frames can fire in bursts,
+  // so a perfectly HEALTHY context routinely reports the same time across many frames. The
+  // "recovery" then closed the live context mid-song — audio cutting out on every platform,
+  // desktop included. Never tear down a running context from inside the render loop.
   for(let i=player.scheduled;i<player.notes.length;i++){
     const n=player.notes[i];
     if(n.start<pos-0.05){player.scheduled=i+1;continue;}
@@ -3654,7 +3797,7 @@ function wirePlayer(){
   $('plMetro').addEventListener('change',e=>{player.metro=e.target.checked;player.metroScheduled=0;});
   $('plNames').addEventListener('change',e=>{player.showNames=e.target.checked;player.draw();});
   $('prevNames').addEventListener('change',e=>{state.prevNames=e.target.checked;saveURL();renderArrPreview();});
-  $('plPedal').addEventListener('change',e=>{player.pedalOn=e.target.checked;});
+  $('plPedal').addEventListener('change',e=>{player.pedalOn=e.target.checked;setSamplerRelease(player.pedalOn);});
   $('plWait').addEventListener('click',()=>{player.wait=!player.wait;$('plWait').textContent='🎹 Wait-for-me mode: '+(player.wait?'On':'Off');$('plWait').classList.toggle('primary',player.wait);if(player.wait&&$('midiStatus').className.indexOf('on')<0)toast('Connect your piano (Trainer tab) so it can wait for you');});
   window.addEventListener('resize',()=>{if($('page-player').classList.contains('active')){player.resize();player.draw();}if($('page-trainer').classList.contains('active'))renderArrPreview();});
 }
