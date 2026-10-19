@@ -142,6 +142,17 @@
   .bubble.gold .bn{color:#a97400}
   /* planted = this finger stays down from the previous chord (smooth transition) */
   .bubble.planted .circ{background:linear-gradient(180deg,#3ee08f,#22c55e);box-shadow:0 0 0 3px rgba(34,197,94,.35)}
+  /* scale FINGERING: the finger number sits on the key itself, like the printed guide.
+     Ringed = crossing finger (thumb tucks under it / it crosses over the thumb). */
+  .fing{position:absolute;left:50%;transform:translateX(-50%);bottom:30px;width:28px;height:28px;border-radius:50%;display:none;place-items:center;font-weight:900;font-size:19px;color:#3d2b00;pointer-events:none;z-index:4}
+  .key.black .fing{bottom:24px;width:23px;height:23px;font-size:15px;color:#2a1e00}
+  .key.show-fing .fing{display:grid}
+  .fing.xing{border:2.5px solid #3d2b00;background:rgba(255,255,255,.55)}
+  .key.black .fing.xing{border-color:#2a1e00;background:rgba(255,255,255,.4)}
+  .key.show-fing .rmark.show{opacity:1}
+  .scaleview button{font-size:12px;padding:6px 10px}
+  .fingtip{margin:6px 2px 0;font-size:13px;color:var(--muted);line-height:1.45}
+  .fingtip b{color:var(--text)}
 
   /* RH / LH fingering toggle */
   .handtog{display:inline-flex;gap:4px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:3px}
@@ -490,6 +501,12 @@
   <div class="panel">
     <div class="togrow" style="margin-bottom:14px">
       <div class="pill gold" id="scalePill"><span class="ind"></span>Scale <span class="st">Off</span></div>
+      <div class="handtog scaleview" id="scaleView" style="display:none" title="What the gold scale keys show: scale degrees, or the fingering for one hand">
+        <button data-sv="deg">1–7</button>
+        <button data-sv="right">Right ✋</button>
+        <button data-sv="left">Left 🤚</button>
+      </div>
+      <button class="action" id="hearScaleBtn" style="display:none" title="Plays the two octaves up and back down at the Trainer tempo, one note per beat">▶ Hear scale</button>
       <div class="pill blue on" id="chordPill"><span class="ind"></span>Chord <span class="st">On</span></div>
       <div class="pill gold" id="bassPill"><span class="ind"></span>Bass note <span class="st">Off</span></div>
       <div class="pill blue" id="sheetPill"><span class="ind"></span>Sheet <span class="st">Off</span></div>
@@ -503,8 +520,9 @@
     </div>
     <div class="kb-wrap"><div class="keyboard" id="keyboard"></div></div>
     <p class="kbtip">🎵 Tap or click keys to hear them · scroll if the keyboard runs off screen</p>
+    <p class="fingtip" id="fingTip" style="display:none"></p>
     <div class="legend">
-      <span><i class="sw" style="background:#fcd34d"></i>Scale of <b id="legKey" style="color:#b7791f;margin:0 3px">C</b> (1–7)</span>
+      <span><i class="sw" style="background:#fcd34d"></i>Scale of <b id="legKey" style="color:#b7791f;margin:0 3px">C</b> <span id="legScaleWhat">(1–7)</span></span>
       <span><i class="sw" style="background:#7dd3fc"></i>Chord — <b style="margin:0 3px">number = finger</b> (1=thumb…5=pinky)</span>
       <span><i class="sw" style="border:2px solid #fbbf24;background:transparent"></i>Bass note</span>
       <span><i class="sw" style="background:#4ade80"></i>You / playing</span>
@@ -791,6 +809,79 @@ const rootSetFor=t=>MAJOR_FLAVOR.has(t)?MAJOR_ROOTS:MINOR_ROOTS;
 // chromatic order for transpose (prefers the spelling used in the key lists)
 const CHROMA_SHARP=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
 const CHROMA_FLAT =['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
+
+// Standard two-octave scale fingering, [right hand, left hand]. Both hands are read from the
+// LOWEST note up: 15 notes = two octaves plus the top tonic. Coming down, read them backwards.
+// Majors are the Hoffman Academy guide, which matches pianoscales.org and piano.org on all 12.
+// Minors are cross-checked against pianoscales.org and piano.org. Where books disagree, the
+// pick keeps the same thumb spots in every octave (see FINGERING_NOTES). The test suite
+// machine-checks every row: thumb never on a black key, every crossing physically legal.
+const SCALE_FINGERING={
+  major:{
+    C:['123123412312345','543213214321321'],  G:['123123412312345','543213214321321'],
+    D:['123123412312345','543213214321321'],  A:['123123412312345','543213214321321'],
+    E:['123123412312345','543213214321321'],  B:['123123412312345','432143213214321'],
+    'F#':['234123123412312','432132143213214'],Db:['231234123123412','321432132143213'],
+    Ab:['341231234123123','321432132143213'],  Eb:['312341231234123','321432132143213'],
+    Bb:['412312341231234','321432132143213'],  F:['123412312341234','543213214321321'],
+  },
+  minor:{
+    A:['123123412312345','543213214321321'],  E:['123123412312345','543213214321321'],
+    B:['123123412312345','432143213214321'],  'F#':['341231234123123','432132143213214'],
+    'C#':['341231234123123','321432132143213'],'G#':['341231234123123','321321432132143'],
+    Eb:['312341231234123','214321321432132'],  Bb:['212312341231234','213214321321432'],
+    F:['123412312341234','543213214321321'],  C:['123123412312345','543213214321321'],
+    G:['123123412312345','543213214321321'],  D:['123123412312345','543213214321321'],
+  },
+  harmonic:{
+    A:['123123412312345','543213214321321'],  E:['123123412312345','543213214321321'],
+    B:['123123412312345','432143213214321'],  'F#':['341231234123123','432132143213214'],
+    'C#':['341231234123123','321432132143213'],'G#':['341231234123123','321321432132143'],
+    Eb:['312341231234123','214321321432132'],  Bb:['212312341231234','213214321321432'],
+    F:['123412312341234','543213214321321'],  C:['123123412312345','543213214321321'],
+    G:['123123412312345','543213214321321'],  D:['123123412312345','543213214321321'],
+  },
+  melodic:{
+    A:['123123412312345','543213214321321'],  E:['123123412312345','543213214321321'],
+    B:['123123412312345','432143213214321'],  'F#':['231234123123412','432132143213214'],
+    'C#':['341234134123412','321432132143213'],'G#':['341231234123123','321321432132143'],
+    Eb:['312341231234123','214321321432132'],  Bb:['212312341231234','213214321321432'],
+    F:['123412312341234','543213214321321'],  C:['123123412312345','543213214321321'],
+    G:['123123412312345','543213214321321'],  D:['123123412312345','543213214321321'],
+  },
+};
+// Short footnotes where books legitimately differ. Key: 'type|root|hand'.
+const FINGERING_NOTES={
+  'major|Bb|right':'The first B♭ can also take 2 or 3. After that it is 4 on every B♭.',
+  'major|F#|left':'The top F♯ can also take 2 or 3.',
+  'minor|F#|right':'Some books start 2-3 instead of 3-4. Same thumb spots either way.',
+  'harmonic|F#|right':'Some books start 2-3 instead of 3-4. Same thumb spots either way.',
+  'harmonic|G#|right':'Some books start 2-3 instead of 3-4. Same thumb spots either way.',
+  'harmonic|G#|left':'Some books use 3-2-1-4-3-2-1 here. This one works for all three G♯ minors.',
+};
+// The two-octave run for one hand: [{midi,finger,xing,deg,name}], or null when the scale
+// type has no standard fingering (modes). RH starts on the tonic at or just below middle C;
+// LH sits an octave lower so it ends near middle C. Both stay on the C2..C6 trainer keyboard.
+// xing = a crossing finger, ringed like the Hoffman guide: RH, the finger the thumb tucks
+// under (right before a 1); LH, the finger that crosses over the thumb (right after a 1).
+function scaleFingerLayout(sc,hand){
+  const tab=sc&&SCALE_FINGERING[sc.type];
+  if(!tab||sc.notes.length!==7)return null;
+  const key=Object.keys(tab).find(r=>pcOf(r)===sc.rootPC);
+  if(!key)return null;
+  const f=tab[key][hand==='left'?1:0];
+  const base=hand==='left'?36+sc.rootPC:(sc.rootPC===0?60:48+sc.rootPC);
+  const out=[];
+  for(let i=0;i<15;i++){
+    const n=sc.notes[i%7];
+    out.push({midi:base+12*Math.floor(i/7)+n.semi,finger:+f[i],deg:i%7+1,name:noteStr(n),xing:false});
+  }
+  out.forEach((n,i)=>{
+    if(n.finger===1)return;
+    n.xing=hand==='left'?(i>0&&out[i-1].finger===1):(i<14&&out[i+1].finger===1);
+  });
+  return out;
+}
 
 const SYM={'1':'♯','2':'𝄪','-1':'♭','-2':'𝄫'};
 const VACC={'1':'#','2':'##','-1':'b','-2':'bb'};
@@ -2000,6 +2091,7 @@ const PROGRESSION_LIBRARY={
    ========================================================= */
 const state={keyRoot:'C',type:'major',degree:0,seventh:false,inversion:0,technique:'block',
   scaleOn:false,chordOn:true,bassOn:false,sheetOn:false,namesOn:false,smooth:false,hand:'right',
+  scaleView:'deg',                    // what the Scale overlay shows: 'deg' (1–7) or 'fing' (fingering for state.hand)
   progression:[],loop:false,bpm:100,beats:4,beatsPerChord:4,drum:'none',
   freeChords:[],freeRoot:4,          // Free-Chords sequence [{pc,qual}] + the currently-armed root (default E)
   prevNames:false,                    // note-name labels on the Preview waterfall's mini keyboard
@@ -2027,7 +2119,7 @@ function buildKeyboard(){
     const el=document.createElement('div');el.className='key '+(isB?'black':'white');el.dataset.midi=m;
     if(isB){el.style.left=(wi*W-BW/2)+'px';el.style.width=BW+'px';}
     else{el.style.left=(wi*W)+'px';el.style.width=W+'px';wi++;}
-    el.innerHTML='<div class="bubble"><div class="circ"></div><div class="bn"></div></div><span class="klbl"></span><span class="knm"></span><span class="rmark">R</span>';
+    el.innerHTML='<div class="bubble"><div class="circ"></div><div class="bn"></div></div><span class="klbl"></span><span class="knm"></span><span class="fing"></span><span class="rmark">R</span>';
     el.addEventListener('pointerdown',e=>{e.preventDefault();onKeyPressed(m,true);});
     kb.appendChild(el);keyEls[m]=el;
   }
@@ -2185,8 +2277,15 @@ function renderBanner(){
 // keyboard can show it (and its transition fingering) instead of the static root chord.
 let livePlay=null;
 function renderKeyboard(){
+  syncScaleView();    // may pause/restore the chord overlay, so it runs before chordOn is read
   const scaleMidiInfo={};
   scale.notes.forEach((n,i)=>{const midi=60+scale.rootPC+n.semi;scaleMidiInfo[midi]={deg:i+1,name:noteStr(n)};});
+  // fingering view: a two-octave run for the chosen hand replaces the one-octave 1–7 display
+  const fingLay=fingeringActive()?currentFingerLayout():null;
+  const fingByMidi={};if(fingLay)fingLay.forEach(n=>{fingByMidi[n.midi]=n;});
+  const spanKey=fingLay?state.hand+fingLay[0].midi:'';
+  if(spanKey&&spanKey!==_fingSpanKey)centerOnFingering(fingLay);
+  _fingSpanKey=spanKey;
   const c=currentChord();
   // Which notes to draw as "the chord": the live played voicing if a progression is
   // running, otherwise the static chord (root position when smooth, else the inversion).
@@ -2204,10 +2303,12 @@ function renderKeyboard(){
 
   Object.values(keyEls).forEach(el=>{
     const m=+el.dataset.midi;
-    el.classList.remove('in-scale','in-chord','show-bub','bassnote');
-    const bub=el.querySelector('.bubble'),rm=el.querySelector('.rmark');
+    el.classList.remove('in-scale','in-chord','show-bub','bassnote','show-fing');
+    const bub=el.querySelector('.bubble'),rm=el.querySelector('.rmark'),fg=el.querySelector('.fing');
     rm.classList.remove('show');bub.classList.remove('gold','planted');
-    const inScale=state.scaleOn&&scaleMidiInfo[m];
+    if(fg){fg.textContent='';fg.classList.remove('xing');}
+    const fn=fingByMidi[m];
+    const inScale=state.scaleOn&&(fingLay?fn:scaleMidiInfo[m]);
     const inChord=chordMidiSet.has(m);
     if(inScale)el.classList.add('in-scale');
     if(inChord)el.classList.add('in-chord');
@@ -2219,6 +2320,11 @@ function renderKeyboard(){
       el.classList.add('show-bub');
       if(sharedSet.has(m))bub.classList.add('planted'); // finger stays down from last chord
       if(m%12===rootPc)rm.classList.add('show');
+    }else if(inScale&&fn){
+      fg.textContent=fn.finger;
+      if(fn.xing)fg.classList.add('xing');
+      el.classList.add('show-fing');
+      if(fn.deg===1)rm.classList.add('show');   // R on each tonic, so the octaves are easy to find
     }else if(inScale){
       const info=scaleMidiInfo[m];
       bub.classList.add('gold');
@@ -2228,6 +2334,68 @@ function renderKeyboard(){
     }
   });
   applyNoteNames();   // keep the subtle per-key note labels spelled for the current key
+}
+/* ---- Scale fingering view ---- */
+function currentFingerLayout(){return scale?scaleFingerLayout(scale,state.hand):null;}
+function fingeringActive(){return state.scaleOn&&state.scaleView==='fing'&&!!currentFingerLayout();}
+function syncPill(id,on){const el=$(id);if(!el)return;el.classList.toggle('on',on);el.querySelector('.st').textContent=on?'On':'Off';}
+// While the scale shows fingering, the chord overlay steps aside: two sets of finger numbers
+// on one keyboard would contradict each other. It comes back when you leave the fingering
+// view, unless you turned Chord back on yourself in the meantime.
+let _fingWasActive=false,_chordPausedByFing=false,_fingSpanKey='';
+const FING_TYPE_WORD={major:'major',minor:'minor',harmonic:'harmonic minor',melodic:'melodic minor'};
+function syncScaleView(){
+  const active=fingeringActive();
+  if(active&&!_fingWasActive&&state.chordOn){state.chordOn=false;_chordPausedByFing=true;syncPill('chordPill',false);}
+  if(!active&&_fingWasActive&&_chordPausedByFing){state.chordOn=true;syncPill('chordPill',true);}
+  if(!active)_chordPausedByFing=false;
+  _fingWasActive=active;
+  const sv=$('scaleView');if(!sv)return;
+  const lay=currentFingerLayout();
+  sv.style.display=state.scaleOn?'inline-flex':'none';
+  sv.querySelectorAll('button').forEach(b=>{
+    const v=b.dataset.sv;
+    b.classList.toggle('on',v==='deg'?!active:(active&&state.hand===v));
+    if(v!=='deg'){b.disabled=!lay;b.style.opacity=lay?'':'.45';}
+  });
+  $('hearScaleBtn').style.display=active?'':'none';
+  $('legScaleWhat').textContent=active?`— ${state.hand}-hand fingers (ringed = crossing)`:'(1–7)';
+  const tip=$('fingTip');
+  if(state.scaleOn&&state.scaleView==='fing'&&!lay){
+    tip.style.display='';tip.textContent='Fingering is shown for major and the three minor scales. This one shows scale degrees.';
+  }else if(active){
+    const keyName=noteStr(parseNote(state.keyRoot))+' '+FING_TYPE_WORD[state.type];
+    const lo=lay[0],oct=Math.floor(lo.midi/12)-1;
+    const how=state.hand==='left'
+      ?'Going up, the ringed finger crosses over your thumb. Coming down, your thumb tucks under it.'
+      :'Going up, your thumb tucks under after the ringed finger. Coming down, that finger crosses over your thumb.';
+    const tabKey=Object.keys(SCALE_FINGERING[state.type]).find(r=>pcOf(r)===scale.rootPC);
+    let extra=FINGERING_NOTES[`${state.type}|${tabKey}|${state.hand}`]||'';
+    if(state.type==='melodic')extra=(extra?extra+' ':'')+'This melodic minor keeps the raised 6th and 7th both ways (the jazz version). Classical melodic minor comes down as natural minor, so switch to Minor for the way down.';
+    tip.innerHTML=`<b>${state.hand==='left'?'Left':'Right'} hand, ${keyName}</b>: two octaves up from ${lo.name}${oct}. ${how}${extra?' '+extra:''}`;
+    tip.style.display='';
+  }else tip.style.display='none';
+}
+// scroll the trainer keyboard so the two-octave run sits in the middle of the view
+function centerOnFingering(lay){
+  const kb=$('keyboard'),wrap=kb&&kb.parentElement,a=keyEls[lay[0].midi],b=keyEls[lay[lay.length-1].midi];
+  if(!wrap||!a||!b)return;
+  requestAnimationFrame(()=>{wrap.scrollLeft=(a.offsetLeft+b.offsetLeft+b.offsetWidth)/2-wrap.clientWidth/2;});
+}
+// play the run up and back down, one note per beat at the Trainer tempo, lighting each key
+let _scaleDemoEndMs=0;
+function hearScale(){
+  const lay=currentFingerLayout();if(!lay)return;
+  if(performance.now()<_scaleDemoEndMs)return;          // already playing
+  const ac=audio();
+  const beat=60/Math.max(30,state.bpm||100);
+  const up=lay.map(n=>n.midi),path=up.concat(up.slice(0,-1).reverse());
+  const t0=ac.currentTime+0.1;
+  path.forEach((m,i)=>playMidis([m],beat*0.9,t0+i*beat));
+  const ms=(path.length*beat+0.1)*1000;
+  _scaleDemoEndMs=performance.now()+ms;
+  const btn=$('hearScaleBtn');btn.textContent='♪ Playing…';
+  setTimeout(()=>{btn.textContent='▶ Hear scale';},ms);
 }
 function renderTech(){
   const grid=$('techGrid');
@@ -2653,7 +2821,7 @@ function lose(msg){practice.answered=true;practice.streak=0;$('pStreak').textCon
 function saveURL(){
   const s={k:state.keyRoot,t:state.type,d:state.degree,s7:state.seventh?1:0,inv:state.inversion,sm:state.smooth?1:0,
     tech:state.technique,prog:state.progression.join('.'),bpm:state.bpm,drum:state.drum,bpc:state.beatsPerChord,beats:state.beats,
-    hand:state.hand==='left'?'l':'r',loop:state.loop?1:0,tone:currentTone,pn:state.prevNames?1:0,
+    hand:state.hand==='left'?'l':'r',sv:state.scaleView==='fing'?'f':'d',loop:state.loop?1:0,tone:currentTone,pn:state.prevNames?1:0,
     free:state.freeChords.map(fc=>fc.pc+'-'+fc.qual+(fc.flat?'b':'')).join('.'),
     fg:state.fluency.groove,fgn:state.fluency.genre,fpi:state.fluency.progIdx,fk:flKeyRoot,fbpm:state.fluency.bpm,
     ffl:(state.fluency.drums?'d':'')+(state.fluency.lh?'l':'')+(state.fluency.rh?'r':'')+(state.fluency.loop?'o':'')};
@@ -2676,6 +2844,7 @@ function loadURL(){
   if(p.bpc)state.beatsPerChord=+p.bpc;
   if(p.beats)state.beats=+p.beats;
   if(p.hand)state.hand=p.hand==='l'?'left':'right';
+  if(p.sv)state.scaleView=p.sv==='f'?'fing':'deg';
   state.loop=p.loop==='1';
   state.prevNames=p.pn==='1';
   if(p.tone&&TONE_PRESETS[p.tone])currentTone=p.tone;
@@ -2714,6 +2883,20 @@ $('seventhBtn').addEventListener('click',()=>{state.seventh=!state.seventh;state
 
 pill($('scalePill'),'scaleOn','On','Off',renderKeyboard);
 pill($('chordPill'),'chordOn','On','Off',renderKeyboard);
+// Scale view: 1–7 degrees, or the fingering for one hand. Shares state.hand with the chord
+// Fingering toggle, so picking a hand here moves that toggle too.
+$('scaleView').querySelectorAll('button').forEach(b=>b.addEventListener('click',()=>{
+  const v=b.dataset.sv;
+  if(v==='deg')state.scaleView='deg';
+  else{
+    state.scaleView='fing';state.hand=v;
+    $('handTog').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x.dataset.hand===state.hand));
+  }
+  renderKeyboard();saveURL();
+}));
+$('hearScaleBtn').addEventListener('click',hearScale);
+// turning Chord back on while fingering is shown is your call: don't undo it on the way out
+$('chordPill').addEventListener('click',()=>{_chordPausedByFing=false;});
 pill($('bassPill'),'bassOn','On','Off',()=>{renderKeyboard();renderBanner();});
 pill($('sheetPill'),'sheetOn','On','Off',()=>{$('sheetPanel').style.display=state.sheetOn?'block':'none';if(state.sheetOn){renderSheetScale();renderSheetChord();}});
 // keep both Loop pills (in the panel and the big play-strip) visually in sync
