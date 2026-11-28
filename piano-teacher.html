@@ -357,7 +357,7 @@
   .chk input{width:16px;height:16px;accent-color:var(--indigo)}
   .chk .sw{width:14px;height:14px;border-radius:4px;display:inline-block}
   .waterfall-wrap{width:100%;background:#12151f;border:1px solid var(--line);border-radius:14px;overflow:hidden}
-  #pcanvas{display:block;width:100%;height:516px;touch-action:none}
+  #pcanvas{display:block;width:100%;height:552px;touch-action:none}
   /* static arrangement preview */
   .arrprev-wrap{width:100%;max-width:88%;margin:0 auto;background:#12151f;border:1px solid var(--line);border-radius:14px;overflow:hidden}
   #arrPreview{display:block;width:100%;height:320px}
@@ -1705,7 +1705,8 @@ function refreshSynthBus(){
 // but the iPad speaker was silent). Declaring a 'playback' session routes to the speaker and
 // ignores the silent switch. Safari 16.4+; harmless/no-op elsewhere.
 function setPlaybackSession(){try{if(navigator.audioSession&&navigator.audioSession.type!=='playback')navigator.audioSession.type='playback';}catch(e){}}
-function unlock(){setPlaybackSession();const ac=audio();if(ac.state==='suspended')ac.resume();if(window.Tone){const tc=toneCtx();if(tc&&tc.state!=='running')Tone.start().catch(()=>{});}if(typeof ensureAudible==='function')ensureAudible();}
+let _audioEverRunning=false;
+function unlock(){_audioEverRunning=true;setPlaybackSession();const ac=audio();if(ac.state==='suspended')ac.resume();if(window.Tone){const tc=toneCtx();if(tc&&tc.state!=='running')Tone.start().catch(()=>{});}if(typeof ensureAudible==='function')ensureAudible();}
 
 /* ---------------------------------------------------------
    REAL GRAND PIANO — Salamander samples via Tone.Sampler.
@@ -1737,7 +1738,7 @@ const piano={sampler:null,ready:false,loading:false,pedal:false,ac:null,fx:null}
      tempoMap   — timing used ONE tempo (Sheet.DefaultStartTempoInBpm) for the
                   whole piece, ignoring every mid-score tempo change.
    ---------------------------------------------------------------------------- */
-const FIXES={pedalDamp:true,lowLatency:true,toneRevive:false,tempoMap:true};
+const FIXES={pedalDamp:true,lowLatency:true,toneRevive:false,tempoMap:true,autoReload:true,chordRow:true}; // autoReload: reload the page when iOS leaves audio dead after another app (2026-11-28)
 // Release (seconds) applied to a note let go with the pedal UP. Short enough to
 // read as damped, long enough not to click. Pedal DOWN uses the preset release.
 const PEDAL_UP_RELEASE=0.28;
@@ -3232,7 +3233,7 @@ const player={
   _chipIdx:-1,     // which chip is currently highlighted
   scheduled:0,     // index up to which we've scheduled audio
   MIDI_LO:21,MIDI_HI:108, // full 88-key range A0..C8
-  resize(){const c=$('pcanvas');if(!c)return;const w=c.clientWidth||c.parentElement.clientWidth;const dpr=window.devicePixelRatio||1;c.width=w*dpr;c.height=516*dpr;const ctx=c.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);this._w=w;this._h=516;},
+  resize(){const c=$('pcanvas');if(!c)return;const w=c.clientWidth||c.parentElement.clientWidth;const dpr=window.devicePixelRatio||1;c.width=w*dpr;c.height=552*dpr;const ctx=c.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);this._w=w;this._h=552;},
 };
 
 /* ---- key geometry for the canvas keyboard ---- */
@@ -3272,9 +3273,9 @@ async function loadSongFile(file){
   $('songinfo').innerHTML='Loading <b>'+file.name+'</b>…';
   try{
     if(name.endsWith('.mid')||name.endsWith('.midi')){
-      const buf=await file.arrayBuffer();await loadMidi(buf,file.name);
+      const buf=await file.arrayBuffer();rememberSong(file,buf);await loadMidi(buf,file.name);
     }else if(name.endsWith('.mxl')){
-      const buf=await file.arrayBuffer();const xml=await unzipMxl(buf);await loadMusicXML(xml,file.name);
+      const buf=await file.arrayBuffer();rememberSong(file,buf);const xml=await unzipMxl(buf);await loadMusicXML(xml,file.name);
     }else{ // .xml / .musicxml
       const txt=await file.text();await loadMusicXML(txt,file.name);
     }
@@ -3624,6 +3625,9 @@ function plPlay(){
     const go=()=>{if(fired)return;fired=true;begin();};
     Promise.all(ps).then(go,go);
     setTimeout(go,500);
+    // Last resort (FIXES.autoReload): if the tap couldn't bring audio back, reload the page
+    // (same as the hard refresh that cures it). Settings are restored from the URL hash.
+    setTimeout(()=>{if(!audioHealthy())reloadForAudio();},1300);
   }else begin();
 }
 // Silence everything currently ringing. Web Audio notes play out their full scheduled
@@ -3856,9 +3860,10 @@ function updateCursor(pos){
 
 /* ---- waterfall draw ---- */
 player.draw=function(){
-  const c=$('pcanvas');if(!c)return;const ctx=c.getContext('2d');const W=player._w||c.clientWidth,H=player._h||516;
+  const c=$('pcanvas');if(!c)return;const ctx=c.getContext('2d');const W=player._w||c.clientWidth,H=player._h||552;
   const labelH=36; // bottom lane for the note-name readout under each playing key
-  const kbH=90;const fallH=H-kbH-labelH; // notes fall on top, keyboard, then label lane
+  const chordH=36; // bottom lane that names chords (3+ notes in one hand)
+  const kbH=90;const fallH=H-kbH-labelH-chordH; // notes fall on top, keyboard, then label lane
   const secondsVisible=3.0; // window of upcoming notes shown
   const pos=playerPos();
   const {layout,ww,bw}=keyLayout(W);
@@ -3908,6 +3913,7 @@ player.draw=function(){
   if(player.loop&&player.seamless&&player.duration)player.notes.forEach(n=>drawNote(n,player.duration));
   // keyboard, then the note-name readout lane below it
   drawMiniKeys(ctx,layout,ww,bw,fallH,kbH,pos,labelH,W);
+  drawChordRow(ctx,layout,ww,bw,fallH+kbH+labelH,chordH,pos,W);
 };
 // Short note label for a falling block: the note's own spelling minus the octave
 // (e.g. "E♭4" → "E♭"); falls back to sharp chroma when a note carries no name (MIDI).
@@ -3963,6 +3969,62 @@ function drawMiniKeys(ctx,layout,ww,bw,y0,kbH,pos,labelH,W){
     ctx.textBaseline='alphabetic';
   }
 }
+
+/* ---- chord-name row (Score Player) ----
+   When 3+ DIFFERENT notes sound together in one hand, name the chord in a lane under the
+   note-name boxes. Root names only (E-G-C reads "C"), no slash chords. Spelling comes from the
+   score's own note names (flats stay flats). Unrecognised shapes show nothing. */
+const CHORD_SHAPES=[ // [suffix, intervals from root, priority: lower wins ties]
+  ['',[0,4,7]],['m',[0,3,7]],['dim',[0,3,6]],['aug',[0,4,8]],
+  ['7',[0,4,7,10]],['maj7',[0,4,7,11]],['m7',[0,3,7,10]],['m7♭5',[0,3,6,10]],['dim7',[0,3,6,9]],['mMaj7',[0,3,7,11]],
+  ['6',[0,4,7,9]],['m6',[0,3,7,9]],['sus4',[0,5,7]],['sus2',[0,2,7]],
+  ['add9',[0,2,4,7]],['m(add9)',[0,2,3,7]],['9',[0,2,4,7,10]],['maj9',[0,2,4,7,11]],['m9',[0,2,3,7,10]]
+];
+function nameChord(notes){ // notes: [{midi,name?}] sounding in one hand; returns 'Cmaj7' or null
+  const pcs=[...new Set(notes.map(n=>((n.midi%12)+12)%12))];
+  if(pcs.length<3)return null;
+  const bass=notes.reduce((a,b)=>b.midi<a.midi?b:a);const bassPc=((bass.midi%12)+12)%12;
+  let best=null;
+  for(const root of pcs){
+    for(let si=0;si<CHORD_SHAPES.length;si++){
+      const iv=CHORD_SHAPES[si][1];
+      const have=new Set(pcs.map(pc=>(pc-root+12)%12));
+      if(have.size!==iv.length||!iv.every(i=>have.has(i)))continue; // exact match: every note belongs, none missing
+      const score=(root===bassPc?0:100)+si; // prefer the bass as root, then the simpler shape
+      if(!best||score<best.score)best={score,root,suffix:CHORD_SHAPES[si][0]};
+    }
+  }
+  if(!best)return null;
+  const rn=notes.find(n=>((n.midi%12)+12)%12===best.root);
+  return noteLabelShort(rn)+best.suffix;
+}
+function drawChordRow(ctx,layout,ww,bw,y0,chordH,pos,W){
+  ctx.fillStyle='#0a0d14';ctx.fillRect(0,y0,W,chordH);
+  const pills=[];
+  for(const hand of ['R','L']){
+    const ns=player.notes.filter(n=>n.hand===hand&&handOn(n)&&n.start<=pos&&n.end>pos);
+    const name=nameChord(ns);if(!name)continue;
+    const xs=ns.map(n=>layout[n.midi]).filter(Boolean).map(k=>k.x+k.w/2);if(!xs.length)continue;
+    const x0=Math.min(...xs),x1=Math.max(...xs);
+    pills.push({hand,name,x0,x1,cx:(x0+x1)/2});
+  }
+  ctx.font='bold 15px sans-serif';
+  pills.forEach(p=>{p.w=Math.max(56,ctx.measureText(p.name).width+24);});
+  // two hands' chords close together: nudge the pills apart so neither is hidden
+  if(pills.length===2){const [a,b]=pills[0].cx<pills[1].cx?[pills[0],pills[1]]:[pills[1],pills[0]];const over=(a.cx+a.w/2+6)-(b.cx-b.w/2);if(over>0){a.cx-=over/2;b.cx+=over/2;}}
+  const py=y0+5,ph=chordH-10;
+  pills.forEach(p=>{
+    const R=p.hand==='R';
+    // bracket spanning the chord's keys, so you see which keys make the chord
+    ctx.strokeStyle=R?'#0284c7':'#7c5cd6';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(p.x0,y0+3);ctx.lineTo(p.x1,y0+3);ctx.stroke();
+    const bx=Math.min(W-p.w-2,Math.max(2,p.cx-p.w/2));
+    roundRect(ctx,bx,py,p.w,ph,8);ctx.fillStyle=R?'#d6f0ff':'#e5ddff';ctx.fill();
+    ctx.strokeStyle=R?'#0284c7':'#7c5cd6';ctx.lineWidth=2;ctx.stroke();
+    ctx.fillStyle='#12151f';ctx.font='bold 15px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(p.name,bx+p.w/2,py+ph/2+0.5);
+  });
+  ctx.textBaseline='alphabetic';
+}
 function updateSeek(){$('plSeek').value=Math.round(playerPos()/player.duration*1000)||0;$('plTime').textContent=fmtTime(playerPos());}
 
 /* ---- player controls wiring ---- */
@@ -3987,12 +4049,67 @@ function wirePlayer(){
 // feed MIDI/keyboard notes into wait-for-me
 function playerFeedNote(midi){if(player.wait&&player.playing){player.waitSatisfied.add(midi%12);}}
 
+
+/* ---- iPad: audio dead after using another app (YouTube etc.) ----
+   iOS can leave both audio contexts 'interrupted' for good once another app takes the audio
+   session; no web code can revive that, and the only cure was a hard refresh. So: on return,
+   try the gentle resume first; if audio is still not running, reload the page for you.
+   Safety: at most one auto-reload per 30 s (no loops), and only if audio was ever started.
+   Your tab, settings and loaded score are restored after the reload. FIXES.autoReload=false turns it off. */
+function audioHealthy(){try{const t=toneCtx();return (!AC||AC.state==='running')&&(!t||t.state==='running');}catch(e){return true;}}
+function reloadForAudio(){
+  if(!FIXES.autoReload)return;
+  try{
+    const last=+sessionStorage.getItem('plAudioReload')||0;if(Date.now()-last<30000)return;
+    sessionStorage.setItem('plAudioReload',String(Date.now()));
+    const tab=document.querySelector('.tab.active');sessionStorage.setItem('plTab',tab?tab.dataset.tab:'trainer');
+    sessionStorage.setItem('plPos',String(player.notes.length?playerPos():0));
+    sessionStorage.setItem('plRestore','1');
+  }catch(e){return;}
+  try{saveURL();}catch(e){}
+  location.reload();
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState!=='visible'||!_audioEverRunning)return;
+  setTimeout(()=>{
+    if(audioHealthy())return;
+    try{resumeToneCtx();if(AC&&AC.state!=='running')AC.resume().catch(()=>{});}catch(e){}
+    setTimeout(()=>{if(!audioHealthy())reloadForAudio();},1500);
+  },400);
+});
+// Remember the last loaded score for the reload above (sessionStorage; skipped if large).
+function rememberSong(file,buf){
+  try{
+    if(buf.byteLength>1500000)return;
+    let b='';const u=new Uint8Array(buf);for(let i=0;i<u.length;i+=0x8000)b+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));
+    sessionStorage.setItem('plSong',JSON.stringify({name:file.name,b64:btoa(b)}));
+  }catch(e){}
+}
+async function restoreAfterAudioReload(){
+  let tab=null,pos=0,song=null;
+  try{
+    if(sessionStorage.getItem('plRestore')!=='1')return;
+    sessionStorage.removeItem('plRestore');
+    tab=sessionStorage.getItem('plTab');pos=+sessionStorage.getItem('plPos')||0;song=JSON.parse(sessionStorage.getItem('plSong')||'null');
+  }catch(e){return;}
+  if(tab&&tab!=='trainer'){const t=document.querySelector('.tab[data-tab="'+tab+'"]');if(t)t.click();}
+  if(song&&tab==='player'){
+    try{
+      const bin=atob(song.b64),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+      await loadSongFile(new File([u],song.name));
+      player.posAtStart=Math.min(pos,player.duration||0);player.draw();updateSeek();
+    }catch(e){}
+  }
+  try{toast('Page refreshed to restore sound. Tap play.');}catch(e){}
+}
+
 /* init */
 loadURL();
 fillTypeSeg();fillDrumSeg();buildKeyboard();buildDots();render();renderProgLib();
 renderFreeRoots();renderFreeQuals();renderFreeChips();
 buildFlKeyboard();wireFluency();renderFluency();
 wirePlayer();
+restoreAfterAudioReload();
 // collapsible panels: click the heading to fold the whole section away
 document.querySelectorAll('.panel.collapsible>h2[data-collapse]').forEach(h=>{
   h.addEventListener('click',()=>h.parentElement.classList.toggle('closed'));
