@@ -1117,6 +1117,9 @@ function techniqueEventsFromNotes(voiced,tech){
    Timing follows the Trainer's BPM + beats/chord so it matches practice.
    ========================================================= */
 const ntv=(midi,start,end,hand,name)=>({midi,start,end,hand,name:name||null});
+// Spell a note the way its CHORD spells it (A♭ chord → A♭ C E♭, not G♯ C D♯). The chord object
+// already carries the right spelling per pitch class; without this the player fell back to sharps.
+const toneName=(c,midi)=>{const pc=((midi%12)+12)%12;const t=c&&c.tones&&c.tones.find(x=>x.pc===pc);return t?t.name:null;};
 // pin a pitch class into a target octave (24=C1 … 60=C4). Returns the midi in [base,base+12).
 // Lowest midi note whose PITCH CLASS is `pc`, at or above `base`. (base need not be
 // a C: we align to the actual pitch class, so notes come out correct in every key.)
@@ -1356,8 +1359,8 @@ function arrange(prog,style,motion,level,bassMode,srcChords=chords,keyRootName=s
     }
     prevPinky=Math.min(...bass.map(b=>b.m));
     // emit (final on-keyboard guard is a no-op given fitBlock, but keeps us safe)
-    bass.forEach(b=>{if(b.m>=ARR_LO&&b.m<=KB_HI)notes.push(ntv(b.m,t+b.s,t+b.e,'L',b.nm||null));});
-    fig.forEach(f=>{if(f.m>=ARR_LO&&f.m<=KB_HI)notes.push(ntv(f.m,t+f.s,t+f.e,'R',null));});
+    bass.forEach(b=>{if(b.m>=ARR_LO&&b.m<=KB_HI)notes.push(ntv(b.m,t+b.s,t+b.e,'L',toneName(c,b.m)||b.nm||null));});
+    fig.forEach(f=>{if(f.m>=ARR_LO&&f.m<=KB_HI)notes.push(ntv(f.m,t+f.s,t+f.e,'R',toneName(c,f.m)));});
     t+=barLen;bar++;
   });
   // per-bar chord strip (roaming repeats the progression across passes, so this can be
@@ -1444,8 +1447,8 @@ function arrangePreview(prog,srcChords=chords,keyRootName=state.keyRoot){
       ? [{m:lhRoot,nm:c.rootName},{m:fifth,nm:c.rootName}]
       : [{m:lhRoot,nm:c.rootName}];
     prevPinky=Math.min(...bass.map(b=>b.m));
-    bass.forEach(b=>{if(b.m>=ARR_LO&&b.m<=KB_HI)notes.push(ntv(b.m,t,t+barLen*0.98,'L',b.nm));});
-    fig.forEach(f=>{if(f.m>=ARR_LO&&f.m<=KB_HI)notes.push(ntv(f.m,t+f.s,t+f.e,'R',null));});
+    bass.forEach(b=>{if(b.m>=ARR_LO&&b.m<=KB_HI)notes.push(ntv(b.m,t,t+barLen*0.98,'L',toneName(c,b.m)||b.nm));});
+    fig.forEach(f=>{if(f.m>=ARR_LO&&f.m<=KB_HI)notes.push(ntv(f.m,t+f.s,t+f.e,'R',toneName(c,f.m)));});
     t+=barLen;bar++;
   });
   return {notes,duration:bar*barLen};
